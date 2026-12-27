@@ -1,6 +1,6 @@
 {
   "name": "p7d-markdown-it-p-captions",
-  "version": "0.26.0",
+  "version": "0.26.1",
   "description": "A markdown-it plugin. For a paragraph, it determines if it is a caption from the string at the beginning of the paragraph and adds a class attribute value to indicate that it is a caption.",
   "main": "index.js",
   "type": "module",
@@ -13,7 +13,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "npm run test:core && npm run test:numbering",
+    "test": "npm run test:core && npm run test:numbering && npm run test:attrs",
+    "test:attrs": "node test/test-attrs.js",
     "test:core": "node test/test.js",
     "test:numbering": "node test/test-caption-numbering.js",
     "benchmark": "node test/benchmark.js"
@@ -28,6 +29,8 @@
     "url": "https://github.com/peaceroad/p7d-markdown-it-p-captions/issues"
   },
   "devDependencies": {
-    "markdown-it": "^15.0.0"
+    "@peaceroad/markdown-it-attrs": "5.0.1-p7d.2",
+    "markdown-it": "^15.2.2",
+    "markdown-it-attrs": "^5.0.1"
   }
 }

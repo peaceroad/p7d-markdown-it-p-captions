@@ -653,6 +653,25 @@ const runCaptionBoundaryTests = () => {
 
 pass = runCaptionBoundaryTests() && pass
 
+// The wrapper must not pass the entire inline body as function arguments.
+{
+  const tokens = mdit().parse('Figure. Start', {})
+  const children = tokens[1].children
+  const body = children[0]
+  const tail = new Token('text', '', 0)
+  tail.content = 'end'
+  const tailLength = 150000
+  for (let i = 0; i < tailLength; i++) children.push(tail)
+  assert.ok(setCaptionParagraph(0, { tokens, Token }, null, null, null, { wrapCaptionBody: true }))
+  assert.strictEqual(tokens[1].children, children)
+  const bodyIndex = children.indexOf(body)
+  assert.strictEqual(children[bodyIndex - 1].attrGet('class'), 'caption-img-body')
+  assert.strictEqual(children.length - bodyIndex, tailLength + 2)
+  assert.strictEqual(body.content, 'Start')
+  assert.strictEqual(children.at(-2), tail)
+  assert.strictEqual(children.at(-1).type, 'span_close')
+}
+
 const runHelperExportTests = () => {
   let ok = true
 
@@ -702,6 +721,12 @@ const runHelperExportTests = () => {
     assert.strictEqual(getFallbackLabelForText('img', 'A cat.', getMarkRegStateForLanguages(['ja'])), '図')
     assert.strictEqual(getFallbackLabelForText('img', '猫です。', getMarkRegStateForLanguages(['en'])), 'Figure')
     assert.strictEqual(getFallbackLabelForText('img', 123, stateA), '図')
+
+    const preferred = ['de', 'en', 'en', 'ja']
+    assert.strictEqual(getFallbackLabelForText('img', 'A cat. 猫', stateA, preferred), 'Figure')
+    assert.strictEqual(getFallbackLabelForText('img', '\n 猫', stateA, preferred), '図')
+    assert.strictEqual(getFallbackLabelForText('img', '猫', getMarkRegStateForLanguages(['en']), ['ja']), 'Figure')
+    assert.deepStrictEqual(getMarkRegStateForLanguages(['constructor', '__proto__', 'ja']).languages, ['ja'])
 
     const unsupportedState = getMarkRegStateForLanguages(['fr', 'de'])
     assert.deepStrictEqual(unsupportedState.languages, [])

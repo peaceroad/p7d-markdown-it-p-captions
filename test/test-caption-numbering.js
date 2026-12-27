@@ -167,6 +167,25 @@ const runCaptionNumberingPolicyTests = () => {
     assert.deepStrictEqual(calls[2], ['format', 'shared', null, 1])
     assert.ok(calls.some(call => call[0] === 'parse' && call[1] === 'shared' && call[2] === null && call[3] === '5'))
 
+    const state = createStateForMarkdown('Figure. First **word**')
+    const inline = state.tokens[1]
+    const first = inline.children[0]
+    let content = first.content
+    const writes = []
+    Object.defineProperty(first, 'content', {
+      get() { return content },
+      set(value) {
+        writes.push(value)
+        content = value
+      },
+    })
+    const decision = analyzeCaptionParagraph(0, state)
+    assert.ok(applyCaptionParagraph(decision, state, {}, runtime))
+    assert.deepStrictEqual(writes, [' First '])
+    assert.strictEqual(inline.content, 'Figure 7. First **word**')
+    assert.strictEqual(decision.number, '')
+    assert.match(parserForState.renderer.render(state.tokens, parserForState.options, {}), /Figure 7<span.* First <strong>word<\/strong>/)
+
     const typedPolicy = createCaptionNumberingPolicy({
       enabledMarks: ['img'],
       getCounterKey({ captionContext }) {

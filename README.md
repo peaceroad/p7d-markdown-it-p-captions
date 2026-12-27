@@ -15,6 +15,12 @@ console.log(md.render(src));
 // <p class="caption-img"><span class="caption-img-label">Figure 1<span class="caption-img-label-joint">.</span></span> A caption.</p>
 ```
 
+For paragraph and inline attributes, register either `markdown-it-attrs` or
+`@peaceroad/markdown-it-attrs` once, in either order with this plugin.
+Both process `Figure. Caption {#example .wide}` before caption decoration,
+so the ID and class stay on the paragraph even with `wrapCaptionBody: true`.
+Without an attrs plugin the suffix stays visible.
+
 If you want to change the prefix of the class name from ‘caption’, set the option as follows.
 
 ```js

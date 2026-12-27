@@ -178,11 +178,9 @@ const exactLabelMatchersByMarkRegState = new WeakMap()
 const normalizeLanguages = (languages) => {
   if (!Array.isArray(languages)) return []
   const validLangs = []
-  const seen = new Set()
   for (let i = 0; i < languages.length; i++) {
     const lang = languages[i]
-    if (!langSets[lang] || seen.has(lang)) continue
-    seen.add(lang)
+    if (typeof lang !== 'string' || !Object.hasOwn(langSets, lang) || validLangs.includes(lang)) continue
     validLangs.push(lang)
   }
   return validLangs
@@ -370,7 +368,6 @@ const createMarkRegState = (langs) => {
 const emptyMarkRegState = createMarkRegState([])
 const defaultMarkRegState = createMarkRegState(allLangs)
 const markRegCache = new Map()
-const normalizedOptionKey = Symbol('pCaptionNormalizedOption')
 const normalizedSetCaptionOptCache = new WeakMap()
 const captionDecisionSnapshotCache = new WeakMap()
 const captionNumberingPolicies = new WeakSet()
@@ -494,7 +491,6 @@ const baseSetCaptionOptKeys = Object.keys(baseSetCaptionOpt)
 
 const resolveSetCaptionOpt = (opt) => {
   if (!opt || typeof opt !== 'object') return defaultSetCaptionOpt
-  if (opt[normalizedOptionKey]) return opt
   const cached = normalizedSetCaptionOptCache.get(opt)
   if (cached) return cached
 
@@ -519,7 +515,6 @@ const resolveSetCaptionOpt = (opt) => {
     ? opt.markRegState
     : resolveMarkRegState(normalized.languages)
   buildStaticClassTables(normalized)
-  normalized[normalizedOptionKey] = true
   normalizedSetCaptionOptCache.set(opt, normalized)
   return normalized
 }
@@ -582,17 +577,8 @@ const createCaptionNumberingRuntime = (policy, renderContext = null) => {
     throw new TypeError('createCaptionNumberingRuntime renderContext must be an object or null.')
   }
   const runtime = Object.freeze({ policy })
-  // Callback input shapes are cumulative: base, +counterKey, +sequenceKey.
-  const callbackStage = policy.parseExplicitNumber || policy.formatGeneratedNumber
-    ? 3
-    : policy.getSequenceKey
-      ? 2
-      : policy.getCounterKey
-        ? 1
-        : 0
   captionNumberingRuntimeState.set(runtime, {
     policy,
-    callbackStage,
     validateGeneratedNumber: policy !== legacyCaptionNumberingPolicy,
     renderContext,
     countersByStringKey: Object.create(null),
@@ -627,61 +613,28 @@ const isJapaneseCharCode = (code) => {
 const isSentenceBoundaryChar = (char) => {
   return char === '.' || char === '!' || char === '?' || char === '。' || char === '！' || char === '？'
 }
-const hasGeneratedDefaultForMark = (generatedDefaultsByLang, lang, mark) => {
-  if (!lang) return false
-  const generatedDefaults = generatedDefaultsByLang[lang]
-  return !!(generatedDefaults && generatedDefaults[mark])
-}
-const resolvePreferredGeneratedLabelLanguages = (mark, state, preferredLanguages) => {
-  const generatedDefaultsByLang = state.generatedLabelDefaultsByLang
-  const baseLanguages = state.languages
-  let tieBreakLanguages = baseLanguages
-  if (Array.isArray(preferredLanguages) && preferredLanguages.length > 0) {
-    const normalizedPreferred = normalizeLanguages(preferredLanguages)
-    if (normalizedPreferred.length > 0) {
-      const allowed = new Set(baseLanguages)
-      const ordered = []
-      const seen = new Set()
-      for (let i = 0; i < normalizedPreferred.length; i++) {
-        const lang = normalizedPreferred[i]
-        if (!allowed.has(lang)) continue
-        seen.add(lang)
-        ordered.push(lang)
-      }
-      for (let i = 0; i < baseLanguages.length; i++) {
-        const lang = baseLanguages[i]
-        if (seen.has(lang)) continue
-        ordered.push(lang)
-      }
-      tieBreakLanguages = ordered
-    }
+// The state contains defaults only for active languages. Only the first
+// applicable preference and the availability of Japanese affect the result.
+const firstGeneratedLanguage = (languages, defaults, mark) => {
+  if (!Array.isArray(languages)) return ''
+  for (let i = 0; i < languages.length; i++) {
+    const lang = languages[i]
+    if (typeof lang === 'string' && defaults[lang]?.[mark]) return lang
   }
-  const candidates = []
-  for (let i = 0; i < tieBreakLanguages.length; i++) {
-    const lang = tieBreakLanguages[i]
-    if (hasGeneratedDefaultForMark(generatedDefaultsByLang, lang, mark)) {
-      candidates.push(lang)
-    }
-  }
-  return candidates
+  return ''
 }
-const detectFallbackLanguageForText = (text, state, mark, preferredLanguages = null) => {
-  const candidateLanguages = resolvePreferredGeneratedLabelLanguages(mark, state, preferredLanguages)
-  if (candidateLanguages.length === 0) return ''
-  if (candidateLanguages.length === 1) return candidateLanguages[0]
-  const allowJapanese = candidateLanguages.indexOf('ja') !== -1
-  if (!allowJapanese) return candidateLanguages[0]
-  const target = typeof text === 'string' ? text.trim() : ''
-  if (!target) return candidateLanguages[0]
+const detectFallbackLanguageForText = (text, state, mark, preferredLanguages) => {
+  const defaults = state.generatedLabelDefaultsByLang
+  const fallback = firstGeneratedLanguage(preferredLanguages, defaults, mark) ||
+    firstGeneratedLanguage(state.languages, defaults, mark)
+  if (!fallback || fallback === 'ja' || !defaults.ja?.[mark] || typeof text !== 'string') return fallback
+
+  const target = text.trimStart()
   for (let i = 0; i < target.length; i++) {
-    const char = target[i]
-    const code = target.charCodeAt(i)
-    if (allowJapanese && isJapaneseCharCode(code)) {
-      return 'ja'
-    }
-    if (isSentenceBoundaryChar(char) || char === '\n') break
+    if (isJapaneseCharCode(target.charCodeAt(i))) return 'ja'
+    if (isSentenceBoundaryChar(target[i]) || target[i] === '\n') break
   }
-  return candidateLanguages[0]
+  return fallback
 }
 const getGeneratedLabelDefaults = (mark, text, markRegState, preferredLanguages = null) => {
   if (!mark) return null
@@ -860,8 +813,9 @@ const getAnalyzeCaptionMarkerReg = (options) => {
       needsCheckOnLikelyStart: options.labelPrefixMarkerNeedsCheckOnLikelyStart !== false,
     }
   }
-  const markers = normalizeLabelPrefixMarkers(options && options.labelPrefixMarker)
-  if (!markers.length) return { reg: null, needsCheckOnLikelyStart: false }
+  if (!options || !options.labelPrefixMarker) return null
+  const markers = normalizeLabelPrefixMarkers(options.labelPrefixMarker)
+  if (!markers.length) return null
   return {
     reg: buildLabelPrefixMarkerRegFromMarkers(markers),
     needsCheckOnLikelyStart: markers.some(marker => isLikelyCaptionStart(marker)),
@@ -871,13 +825,9 @@ const getAnalyzeCaptionMarkerReg = (options) => {
 const getAnalyzeCaptionEntries = (markRegState, options) => {
   if (Array.isArray(options && options.allowedMarks) && options.allowedMarks.length > 0) {
     const entries = []
-    const seen = new Set()
-    for (let i = 0; i < options.allowedMarks.length; i++) {
-      const mark = options.allowedMarks[i]
-      if (!mark || seen.has(mark)) continue
-      seen.add(mark)
-      const singleEntry = markRegState.singleMarkEntries[mark]
-      if (singleEntry && singleEntry[0]) entries.push(singleEntry[0])
+    for (const mark of options.allowedMarks) {
+      const entry = markRegState.singleMarkEntries[mark]?.[0]
+      if (entry && !entries.includes(entry)) entries.push(entry)
     }
     return entries
   }
@@ -947,8 +897,8 @@ const analyzeCaptionStart = (text, options = null) => {
     text,
     getAnalyzeCaptionEntries(markRegState, options),
     options && options.captionName ? options.captionName : '',
-    markerConfig.reg,
-    markerConfig.needsCheckOnLikelyStart,
+    markerConfig?.reg,
+    markerConfig?.needsCheckOnLikelyStart,
   )
 }
 
@@ -1026,19 +976,12 @@ const buildStaticClassTables = (opt) => {
 // Direct helper calls with no options should use the same precomputed tables as
 // plugin-installed calls rather than rebuilding class names on every caption.
 buildStaticClassTables(defaultSetCaptionOpt)
-defaultSetCaptionOpt[normalizedOptionKey] = true
 
 const buildCaptionClassNames = (mark, suffix, sp, opt) => {
-  if (!opt.labelClassFollowsFigure) {
-    const staticClasses = opt.captionClassByMark && opt.captionClassByMark[mark]
-    if (staticClasses && Object.prototype.hasOwnProperty.call(staticClasses, suffix)) {
-      return staticClasses[suffix]
-    }
-    return buildDefaultCaptionClassName(mark, suffix, opt)
-  }
-
+  const defaultClassName = opt.captionClassByMark[mark]?.[suffix] ??
+    buildDefaultCaptionClassName(mark, suffix, opt)
+  if (!opt.labelClassFollowsFigure) return defaultClassName
   const figureBases = resolveFigureLabelBases(sp, opt)
-  const defaultClassName = buildDefaultCaptionClassName(mark, suffix, opt)
   if (figureBases.length === 0) {
     return defaultClassName
   }
@@ -1099,7 +1042,9 @@ const mditPCaption = (md, option) => {
     hasExplicitAutoLabelNumberSets,
   )
 
-  md.core.ruler.after('inline', 'p-caption', (state) => {
+  // Both attrs plugins run before linkify. Let them see the original paragraph
+  // suffix before adding label and body spans, in either installation order.
+  md.core.ruler.before('replacements', 'p-caption', (state) => {
     let numberingRuntime = null
     const tokens = state.tokens
     const len = tokens.length
@@ -1344,62 +1289,41 @@ const commitRuntimeCounter = (runtimeState, counterKey, sequenceKey, value) => {
   counters.set(sequenceKey, value)
 }
 
-const resolveRuntimeCaptionNumbering = (decision, context, runtimeState) => {
-  const policy = runtimeState.policy
-  const mark = decision.mark
+const resolveRuntimeCaptionNumbering = (captionDecision, captionContext, runtimeState) => {
+  const { policy, renderContext } = runtimeState
+  const { mark, hasExplicitNumber, number } = captionDecision
   if (!policy.enabledMarks[mark]) return null
-  if (decision.hasExplicitNumber && policy.explicitCounter === 'ignore') return null
-  const callbackBase = runtimeState.callbackStage > 0
-    ? {
-        mark,
-        captionDecision: decision,
-        captionContext: context,
-        renderContext: runtimeState.renderContext,
-      }
-    : null
-  const counterKey = policy.getCounterKey
-    ? validateCounterKey(policy.getCounterKey(callbackBase))
-    : mark
-  const counterCallbackBase = runtimeState.callbackStage > 1
-    ? {
-        ...callbackBase,
-        counterKey,
-      }
-    : null
-  const sequenceKey = policy.getSequenceKey
-    ? validateSequenceKey(policy.getSequenceKey(counterCallbackBase))
-    : null
-  const resolvedCallbackBase = runtimeState.callbackStage > 2
-    ? {
-        ...counterCallbackBase,
-        sequenceKey,
-      }
-    : null
-  const currentCounter = getRuntimeCounter(runtimeState, counterKey, sequenceKey)
+  if (hasExplicitNumber && policy.explicitCounter === 'ignore') return null
 
-  if (decision.hasExplicitNumber) {
-    let explicitValue
-    if (policy.parseExplicitNumber) {
-      explicitValue = validateParsedExplicitNumber(policy.parseExplicitNumber({
-        ...resolvedCallbackBase,
-        number: decision.number,
+  // Each callback gets its own input with only the keys resolved so far.
+  const counterKey = policy.getCounterKey
+    ? validateCounterKey(policy.getCounterKey({ mark, captionDecision, captionContext, renderContext }))
+    : mark
+  const sequenceKey = policy.getSequenceKey
+    ? validateSequenceKey(policy.getSequenceKey({
+        mark, captionDecision, captionContext, renderContext, counterKey,
       }))
-    } else {
-      explicitValue = getPositiveIntegerLabelNumber(decision.number) || null
-    }
+    : null
+
+  if (hasExplicitNumber) {
+    const explicitValue = policy.parseExplicitNumber
+      ? validateParsedExplicitNumber(policy.parseExplicitNumber({
+          mark, captionDecision, captionContext, renderContext, counterKey, sequenceKey, number,
+        }))
+      : getPositiveIntegerLabelNumber(number) || null
     if (explicitValue === null) return null
-    if (policy.explicitCounter === 'max' && explicitValue <= currentCounter) return null
+    if (policy.explicitCounter === 'max' &&
+        explicitValue <= getRuntimeCounter(runtimeState, counterKey, sequenceKey)) return null
     return { runtimeState, counterKey, sequenceKey, nextCounter: explicitValue, generatedNumber: null }
   }
 
-  const nextCounter = currentCounter + 1
+  const nextCounter = getRuntimeCounter(runtimeState, counterKey, sequenceKey) + 1
   if (!Number.isSafeInteger(nextCounter) || nextCounter <= 0) {
     throw new RangeError('caption numbering sequence exceeded the positive safe integer range.')
   }
   const formattedNumber = policy.formatGeneratedNumber
     ? policy.formatGeneratedNumber({
-        ...resolvedCallbackBase,
-        sequence: nextCounter,
+        mark, captionDecision, captionContext, renderContext, counterKey, sequenceKey, sequence: nextCounter,
       })
     : String(nextCounter)
   const generatedNumber = runtimeState.validateGeneratedNumber
@@ -1458,9 +1382,6 @@ const applyGeneratedNumber = (nextToken, actualLabel, generatedNumber, generated
   actualLabel.num = generatedNumber
   actualLabel.generatedNumberHasNumClass = generatedNumberHasNumClass !== false
   nextToken.content = replaceLeadingText(nextToken.content, actualLabel.mark, replacement)
-  if (nextToken.children && nextToken.children[0]) {
-    nextToken.children[0].content = replaceLeadingText(nextToken.children[0].content, actualLabel.mark, replacement)
-  }
   actualLabel.content = replaceLeadingText(actualLabel.content, actualLabel.mark, replacement)
 }
 
@@ -1474,6 +1395,10 @@ const applyCaptionParagraphWithOpt = (decision, state, context, numberingRuntime
     stripLabelPrefixMarker(nextToken, decision.prefixMarker)
   }
 
+  // The original label is already verified against the first child. Only
+  // inline.content and the new label token need the generated number.
+  const first = nextToken.children[0]
+  first.content = first.content.slice(decision.matchedText.length)
   const actualLabel = {
     content: decision.matchedText,
     mark: decision.labelText,
@@ -1559,8 +1484,6 @@ const shouldRenderUnnumberedLabel = (mark, opt) => {
 
 const addLabelToken = (state, nextToken, mark, actualLabel, convertJointSpaceFullWith, opt, sp) => {
   const children = nextToken.children
-  const firstContent = children[0].content
-  children[0].content = firstContent.slice(actualLabel.content.length)
   if (convertJointSpaceFullWith) {
     if (actualLabel.content.endsWith('　')) {
       actualLabel.content = actualLabel.content.slice(0, -1)
@@ -1641,32 +1564,22 @@ const wrapCaptionBody = (state, nextToken, mark, bodyStartIndex, opt, sp) => {
     startIndex++
   }
   if (startIndex >= children.length) return
-  const removeCount = children.length - startIndex
-  const bodyTokens = children.slice(startIndex)
-
-  const preserveLeadingWhitespace = startIndex > 0
+  // Leave the body in place. Spreading all its children into splice can
+  // exceed the engine's argument limit for long inline content.
+  const first = children[startIndex]
   let leadingSpaceToken = null
-  if (preserveLeadingWhitespace &&
-      bodyTokens.length &&
-      bodyTokens[0].type === 'text') {
-    const leadingSpaceLength = getLeadingSpaceLength(bodyTokens[0].content)
-    if (leadingSpaceLength > 0) {
+  if (startIndex > 0 && first.type === 'text') {
+    const length = getLeadingSpaceLength(first.content)
+    if (length > 0) {
       leadingSpaceToken = new state.Token('text', '', 0)
-      leadingSpaceToken.content = bodyTokens[0].content.slice(0, leadingSpaceLength)
-      bodyTokens[0].content = bodyTokens[0].content.slice(leadingSpaceLength)
-      if (!bodyTokens[0].content) {
-        bodyTokens.shift()
+      leadingSpaceToken.content = first.content.slice(0, length)
+      first.content = first.content.slice(length)
+      if (!first.content) {
+        children[startIndex++] = leadingSpaceToken
+        if (startIndex === children.length) return
+        leadingSpaceToken = null
       }
     }
-  }
-
-  if (!bodyTokens.length) {
-    if (leadingSpaceToken) {
-      children.splice(startIndex, removeCount, leadingSpaceToken)
-    } else {
-      children.splice(startIndex, removeCount)
-    }
-    return
   }
 
   const bodyOpen = new state.Token('span_open', 'span', 1)
@@ -1674,13 +1587,9 @@ const wrapCaptionBody = (state, nextToken, mark, bodyStartIndex, opt, sp) => {
   if (bodyClassName) {
     bodyOpen.attrSet('class', bodyClassName)
   }
-  const bodyClose = new state.Token('span_close', 'span', -1)
-  const insertTokens = []
-  if (leadingSpaceToken) {
-    insertTokens.push(leadingSpaceToken)
-  }
-  insertTokens.push(bodyOpen, ...bodyTokens, bodyClose)
-  children.splice(startIndex, removeCount, ...insertTokens)
+  if (leadingSpaceToken) children.splice(startIndex, 0, leadingSpaceToken, bodyOpen)
+  else children.splice(startIndex, 0, bodyOpen)
+  children.push(new state.Token('span_close', 'span', -1))
 }
 
 export default mditPCaption
